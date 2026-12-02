@@ -240,6 +240,8 @@
     const FADE_MS = 450;
     let activeLayer = 0;
     let cur = 0;
+    let randomQueue = [];             // Wachtrij met geschudde indices
+    let playHistory = [];             // Geschiedenis voor terugbladeren (pijl-links/omhoog)
     let isStarted = false;
     let paused = false;
     let initPromise = null;
@@ -287,6 +289,43 @@
       return raw || 'Onbekend';
     }
     versionText.textContent = `Versie index.html: ${getFormattedLastModified()}`;
+
+    // ---------- Random wachtrij (Fisher-Yates shuffle zonder directe herhaling) ----------
+    function refillRandomQueue(excludeIdx = -1) {
+      const n = webcamItems.length;
+      if (n === 0) {
+        randomQueue = [];
+        return;
+      }
+      const indices = Array.from({ length: n }, (_, i) => i);
+      for (let i = n - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [indices[i], indices[j]] = [indices[j], indices[i]];
+      }
+      // Voorkom dat de nieuwe ronde direct begint met de webcam die nu actief is
+      if (n > 1 && indices[0] === excludeIdx) {
+        const swapWith = 1 + Math.floor(Math.random() * (n - 1));
+        [indices[0], indices[swapWith]] = [indices[swapWith], indices[0]];
+      }
+      randomQueue = indices;
+    }
+
+    function peekNextRandomIndex() {
+      if (webcamItems.length === 0) return -1;
+      if (webcamItems.length === 1) return 0;
+      if (randomQueue.length === 0) {
+        refillRandomQueue(cur);
+      }
+      return randomQueue[0];
+    }
+
+    function popNextRandomIndex() {
+      const next = peekNextRandomIndex();
+      if (randomQueue.length > 0) {
+        randomQueue.shift();
+      }
+      return next;
+    }
 
     // ---------- Afbeeldingen (jpg/png/Roundshot): eigen CSS-pan voor panorama's ----------
     function isDirectImageUrl(rawUrl) {
@@ -606,19 +645,13 @@
     }
 
     // Sommige viewers (zoals Skaping) beginnen pas te draaien/schuiven na een muisbeweging in de iframe.
-    // We kunnen geen muisbeweging in een iframe van een andere site simuleren, maar als de iframe 1px
-    // verschuift terwijl de cursor op het scherm staat, stuurt Chromium zelf vaak een 'nep'-muisbeweging
-    // naar wat er onder de cursor ligt. Dat proberen we hier, een paar keer na het wisselen.
     function nudgeLayer(b) {
       const el = layers[b].el;
       el.style.left = '1px';
       setTimeout(() => { el.style.left = '0px'; }, 120);
     }
 
-    // Een pagina die je direct opent heeft de focus; een iframe krijgt die normaal niet. Sommige viewers
-    // (zoals Skaping) beginnen pas als hun venster actief is. Hier geven we de actieve iframe die focus.
-    // Let op: met de focus in de iframe komen toetsen van de afstandsbediening niet meer bij deze pagina
-    // aan (bij een muis/cursor maakt dat niet uit).
+    // Geef de actieve iframe focus (voor viewers zoals Skaping).
     function focusLayer(b) {
       const f = layers[b].frame;
       try {
@@ -661,10 +694,15 @@
 
     // Toont webcam idx: de standby-laag (waar de webcam meestal al is voorgeladen) komt met een fade
     // bovenop de huidige laag te liggen. Daarna wordt de oude laag leeggemaakt.
-    function showIndex(idx) {
+    function showIndex(idx, recordHistory = true) {
       const n = webcamItems.length;
       if (n === 0) return;
       idx = ((idx % n) + n) % n;
+
+      if (recordHistory && cur !== idx) {
+        playHistory.push(cur);
+        if (playHistory.length > 50) playHistory.shift();
+      }
 
       finishFade();
 
@@ -702,14 +740,34 @@
       if (!paused) scheduleTick();
     }
 
-    // Laadt de volgende webcam in de standby-laag (die ONDER de actieve laag ligt).
+    function showNextRandom() {
+      const nextIdx = popNextRandomIndex();
+      if (nextIdx >= 0) {
+        showIndex(nextIdx, true);
+      }
+    }
+
+    function showPrevRandom() {
+      if (playHistory.length > 0) {
+        // Zet de huidige webcam terug vooraan de wachtrij zodat hij niet verloren gaat
+        randomQueue.unshift(cur);
+        const prevIdx = playHistory.pop();
+        showIndex(prevIdx, false);
+      } else {
+        showNextRandom();
+      }
+    }
+
+    // Laadt de volgende random webcam in de standby-laag (die ONDER de actieve laag ligt).
     function preloadNext() {
       if (preloadSeconds <= 0 || paused || webcamItems.length < 2) return;
       if (pendingFinalize) {
         preloadTimer = setTimeout(preloadNext, 300);
         return;
       }
-      const idx = (cur + 1) % webcamItems.length;
+      const idx = peekNextRandomIndex();
+      if (idx < 0) return;
+
       const item = webcamItems[idx];
       if (!item || item.fresh) return; // @fresh: pas laden als hij aan de beurt is
 
@@ -743,7 +801,7 @@
       }
 
       const seconds = intervalInSeconds;
-      tickTimer = setTimeout(() => showIndex(cur + 1), seconds * 1000);
+      tickTimer = setTimeout(showNextRandom, seconds * 1000);
 
       if (preloadSeconds > 0) {
         const lead = Math.min(preloadSeconds, seconds);
@@ -772,6 +830,7 @@
 
       applySettings(data);
       webcamItems = data.items;
+      playHistory = [];
 
       finishFade();
       clearLayer(1 - activeLayer); // voorgeladen inhoud kan verouderd zijn
@@ -780,9 +839,12 @@
       if (newIdx >= 0) {
         cur = newIdx;
         layers[activeLayer].item = newIdx;
+        refillRandomQueue(cur);
         scheduleTick();
       } else {
-        showIndex(0);
+        refillRandomQueue();
+        const firstIdx = popNextRandomIndex();
+        showIndex(firstIdx >= 0 ? firstIdx : 0, false);
       }
 
       if (checkChanged) startBackgroundSync();
@@ -833,10 +895,10 @@
 
       if (isRight || isDown) {
         e.preventDefault();
-        if (webcamItems.length > 1) showIndex(cur + 1);
+        if (webcamItems.length > 1) showNextRandom();
       } else if (isLeft || isUp) {
         e.preventDefault();
-        if (webcamItems.length > 1) showIndex(cur - 1);
+        if (webcamItems.length > 1) showPrevRandom();
       } else if (isEnter) {
         e.preventDefault();
         togglePause();
@@ -864,7 +926,7 @@
         if (webcamItems.length === 0) {
           infoText.innerHTML = "<span style='color:#ff4d4d;'>Geen webcam URL's gevonden!</span><br><small style='color:#aaa;'>Controleer 'webcams.list' in je GitHub repo.</small>";
         } else {
-          infoText.textContent = `Rotatietijd: ${intervalInSeconds}s | Webcams: ${webcamItems.length} | Voorladen: ${preloadSeconds > 0 ? preloadSeconds + 's' : 'uit'}`;
+          infoText.textContent = `Rotatietijd: ${intervalInSeconds}s | Webcams: ${webcamItems.length} (random) | Voorladen: ${preloadSeconds > 0 ? preloadSeconds + 's' : 'uit'}`;
         }
       } catch (err) {
         infoText.innerHTML = `<span style='color:#ff4d4d;'>Fout bij laden: ${err.message}</span>`;
@@ -889,15 +951,18 @@
 
       overlay.style.display = 'none';
 
+      refillRandomQueue();
+      const firstIdx = popNextRandomIndex();
+
       activeLayer = 0;
-      cur = 0;
+      cur = firstIdx;
       layers[0].el.style.opacity = '1';
       layers[0].el.style.zIndex = '2';
       layers[1].el.style.zIndex = '1';
       clearLayer(1);
-      loadLayer(0, 0);
+      loadLayer(0, firstIdx);
 
-      showLabel(webcamItems[0].name);
+      showLabel(webcamItems[firstIdx].name);
       scheduleNudges();
       scheduleTick();
       startBackgroundSync();
