@@ -4,6 +4,6 @@ rotating_time=45
 preload=3
 nudge=off
 label_seconds=always
-#radio=off            # radio uit
+radio=off            # radio uit
 radio_volume=60      # 0 t/m 100
 #radio_url=https://...  # een andere zender (moet https zijn)
