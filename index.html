@@ -103,6 +103,44 @@
       opacity: 1;
     }
 
+    /* Knoppen Vorige / Radio / Volgende: verschijnen een paar seconden na een muisbeweging */
+    .nav-btn {
+      position: fixed;
+      bottom: 24px;
+      z-index: 10;
+      background: rgba(0, 0, 0, 0.72);
+      color: #fff;
+      border: 2px solid #00d2ff;
+      padding: 12px 26px;
+      font-size: 18px;
+      font-weight: bold;
+      font-family: inherit;
+      border-radius: 10px;
+      cursor: pointer;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.3s ease-in-out;
+    }
+    .nav-btn.visible {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .nav-btn:hover, .nav-btn:focus {
+      background: #00d2ff;
+      color: #000;
+      outline: none;
+    }
+    #btn-prev {
+      left: 24px;
+    }
+    #btn-next {
+      right: 24px;
+    }
+    #btn-radio {
+      left: 50%;
+      transform: translateX(-50%);
+    }
+
     /* Naam van de webcam: alleen kort zichtbaar na het wisselen (zie label_seconds in config.file) */
     #webcam-label {
       position: fixed;
@@ -220,6 +258,9 @@
 
   <div id="click-catcher"></div>
   <div id="pause-badge">⏸ Gepauzeerd – klik om verder te gaan</div>
+  <button id="btn-prev" class="nav-btn" type="button" tabindex="-1">← Vorige</button>
+  <button id="btn-radio" class="nav-btn" type="button" tabindex="-1">♪ Radio: aan</button>
+  <button id="btn-next" class="nav-btn" type="button" tabindex="-1">Volgende →</button>
   <div id="webcam-label"></div>
   <div id="update-toast"></div>
 
@@ -233,6 +274,9 @@
     let nudgeEnabled = true;          // nudge = on/off (geeft de webcam-iframe een duwtje, zie nudgeLayer)
     let focusFrameEnabled = true;     // focus_frame = on/off (geeft de actieve webcam-iframe de toetsenbordfocus)
     let clickPauseEnabled = true;     // click_pause = on/off (één klik pauzeert, nog een klik hervat)
+    let radioEnabled = true;          // radio = on/off (internetradio op de achtergrond)
+    let radioUrl = 'https://playerservices.streamtheworld.com/api/livestream-redirect/KINK.mp3'; // radio_url
+    let radioVolume = 60;             // radio_volume = 0 t/m 100
 
     let webcamItems = [];
 
@@ -253,6 +297,7 @@
     let toastTimer = null;
     let fadeTimer = null;
     let pendingFinalize = null;
+    let navTimer = null;
 
     const layers = [0, 1].map(i => ({
       el: document.getElementById('layer' + i),
@@ -268,6 +313,10 @@
     const toastEl = document.getElementById('update-toast');
     const clickCatcher = document.getElementById('click-catcher');
     const pauseBadge = document.getElementById('pause-badge');
+    const btnPrev = document.getElementById('btn-prev');
+    const btnNext = document.getElementById('btn-next');
+    const btnRadio = document.getElementById('btn-radio');
+    const navButtons = [btnPrev, btnRadio, btnNext];
 
     clickCatcher.addEventListener('click', () => {
       if (isStarted) togglePause();
@@ -525,6 +574,126 @@
       }
     }
 
+    // ---------- Knoppen Vorige / Radio / Volgende ----------
+    // Verschijnen bij een muisbeweging (of aanraking) en verdwijnen na 4 seconden. Tijdens pauze blijven ze zichtbaar.
+    function showNav(stay) {
+      if (!isStarted) return;
+      navButtons.forEach(b => b.classList.add('visible'));
+      if (navTimer) clearTimeout(navTimer);
+      if (!stay && !paused) navTimer = setTimeout(hideNav, 4000);
+    }
+
+    function hideNav() {
+      if (paused) return;
+      navButtons.forEach(b => b.classList.remove('visible'));
+    }
+
+    document.addEventListener('mousemove', () => showNav(false));
+    document.addEventListener('touchstart', () => showNav(false), { passive: true });
+
+    btnPrev.addEventListener('click', () => {
+      if (webcamItems.length > 1) showPrevRandom();
+      btnPrev.blur();
+      showNav(false);
+    });
+    btnNext.addEventListener('click', () => {
+      if (webcamItems.length > 1) showNextRandom();
+      btnNext.blur();
+      showNav(false);
+    });
+    btnRadio.addEventListener('click', () => {
+      toggleRadio();
+      btnRadio.blur();
+      showNav(false);
+    });
+
+    // ---------- Radio op de achtergrond (standaard Kink) ----------
+    // Autoplay mag alleen na een klik/toets: startRadio() wordt daarom direct vanuit startApp() aangeroepen.
+    let radioAudio = null;
+    let radioLoadedUrl = '';
+    let radioMuted = false;       // uitgezet met de knop (blijft zo tot je weer op de knop drukt)
+    let radioWatchdog = null;
+    let radioRetryTimer = null;
+
+    function updateRadioButton() {
+      btnRadio.style.display = radioEnabled ? '' : 'none';
+      btnRadio.textContent = radioMuted ? '♪ Radio: uit' : '♪ Radio: aan';
+    }
+
+    function ensureRadioAudio() {
+      if (radioAudio) return;
+      radioAudio = new Audio();
+      radioAudio.preload = 'none';
+      const retry = () => {
+        if (radioRetryTimer) return;
+        radioRetryTimer = setTimeout(() => {
+          radioRetryTimer = null;
+          if (isStarted && radioEnabled && !radioMuted) restartRadio();
+        }, 3000);
+      };
+      radioAudio.addEventListener('error', retry);
+      radioAudio.addEventListener('ended', retry);
+    }
+
+    function startRadio() {
+      if (!radioEnabled || radioMuted || !radioUrl) return;
+      ensureRadioAudio();
+      radioAudio.volume = Math.min(1, Math.max(0, radioVolume / 100));
+      if (radioLoadedUrl !== radioUrl || radioAudio.error) {
+        radioAudio.src = radioUrl; // live stream: opnieuw verbinden
+        radioLoadedUrl = radioUrl;
+      }
+      const pr = radioAudio.play();
+      if (pr && pr.catch) pr.catch(() => {});
+      if (!radioWatchdog) radioWatchdog = setInterval(checkRadio, 20000);
+    }
+
+    function stopRadio() {
+      if (!radioAudio) return;
+      try {
+        radioAudio.pause();
+        radioAudio.removeAttribute('src');
+        radioAudio.load();
+      } catch (e) {}
+      radioLoadedUrl = '';
+    }
+
+    function restartRadio() {
+      stopRadio();
+      startRadio();
+    }
+
+    // Controleert elke 20 seconden of de stream nog speelt en verbindt zo nodig opnieuw.
+    function checkRadio() {
+      if (!isStarted || !radioEnabled || radioMuted) return;
+      if (!radioAudio || radioAudio.paused || radioAudio.error || radioAudio.ended) {
+        restartRadio();
+      }
+    }
+
+    function toggleRadio() {
+      radioMuted = !radioMuted;
+      if (radioMuted) {
+        stopRadio();
+      } else {
+        startRadio();
+      }
+      updateRadioButton();
+    }
+
+    // Wordt aangeroepen na het inlezen van nieuwe instellingen uit config.file
+    function syncRadio() {
+      updateRadioButton();
+      if (!radioEnabled) {
+        stopRadio();
+        return;
+      }
+      if (radioAudio) radioAudio.volume = Math.min(1, Math.max(0, radioVolume / 100));
+      if (!radioMuted && (radioLoadedUrl !== radioUrl || !radioAudio || radioAudio.paused)) {
+        startRadio();
+      }
+    }
+
     // ---------- Config en lijst ophalen ----------
     async function fetchRemoteData() {
       const data = {
@@ -536,6 +705,9 @@
         nudge: nudgeEnabled,
         focusFrame: focusFrameEnabled,
         clickPause: clickPauseEnabled,
+        radio: radioEnabled,
+        radioUrl: radioUrl,
+        radioVolume: radioVolume,
         items: null
       };
 
@@ -575,6 +747,15 @@
 
           const clickMatch = text.match(/click_pause\s*=\s*(on|off|true|false|yes|no|1|0|aan|uit)/i);
           if (clickMatch) data.clickPause = /^(on|true|yes|1|aan)$/i.test(clickMatch[1]);
+
+          const radioMatch = text.match(/radio\s*=\s*(on|off|true|false|yes|no|1|0|aan|uit)/i);
+          if (radioMatch) data.radio = /^(on|true|yes|1|aan)$/i.test(radioMatch[1]);
+
+          const radioUrlMatch = text.match(/radio_url\s*=\s*(https?:\/\/\S+)/i);
+          if (radioUrlMatch) data.radioUrl = radioUrlMatch[1];
+
+          const radioVolMatch = text.match(/radio_volume\s*=\s*(\d+)/i);
+          if (radioVolMatch) data.radioVolume = Math.min(100, parseInt(radioVolMatch[1], 10));
         }
       } catch (err) {
         console.warn("Kon config.file niet ophalen:", err);
@@ -606,8 +787,13 @@
       nudgeEnabled = data.nudge;
       focusFrameEnabled = data.focusFrame;
       clickPauseEnabled = data.clickPause;
+      radioEnabled = data.radio;
+      radioUrl = data.radioUrl;
+      radioVolume = data.radioVolume;
       clickCatcher.classList.toggle('off', !clickPauseEnabled);
       document.documentElement.style.setProperty('--pan-duration', panSeconds + 's');
+      updateRadioButton();
+      if (isStarted) syncRadio();
     }
 
     // ---------- Lagen ----------
@@ -815,9 +1001,11 @@
       if (paused) {
         if (tickTimer) clearTimeout(tickTimer);
         if (preloadTimer) clearTimeout(preloadTimer);
+        showNav(true);  // tijdens pauze blijven de knoppen zichtbaar
       } else {
         showToast("Hervat");
         scheduleTick();
+        showNav(false);
       }
       // Een klik op de pagina haalt de focus uit de iframe; geef hem direct terug zodat de webcam blijft draaien.
       if (focusFrameEnabled) focusLayer(activeLayer);
@@ -864,6 +1052,9 @@
         data.nudge !== nudgeEnabled ||
         data.focusFrame !== focusFrameEnabled ||
         data.clickPause !== clickPauseEnabled ||
+        data.radio !== radioEnabled ||
+        data.radioUrl !== radioUrl ||
+        data.radioVolume !== radioVolume ||
         !itemsEqual(data.items, webcamItems);
 
       if (hasChanged) applyUpdate(data);
@@ -926,7 +1117,7 @@
         if (webcamItems.length === 0) {
           infoText.innerHTML = "<span style='color:#ff4d4d;'>Geen webcam URL's gevonden!</span><br><small style='color:#aaa;'>Controleer 'webcams.list' in je GitHub repo.</small>";
         } else {
-          infoText.textContent = `Rotatietijd: ${intervalInSeconds}s | Webcams: ${webcamItems.length} (random) | Voorladen: ${preloadSeconds > 0 ? preloadSeconds + 's' : 'uit'}`;
+          infoText.textContent = `Rotatietijd: ${intervalInSeconds}s | Webcams: ${webcamItems.length} (random) | Voorladen: ${preloadSeconds > 0 ? preloadSeconds + 's' : 'uit'} | Radio: ${radioEnabled ? 'aan' : 'uit'}`;
         }
       } catch (err) {
         infoText.innerHTML = `<span style='color:#ff4d4d;'>Fout bij laden: ${err.message}</span>`;
@@ -938,6 +1129,7 @@
       isStarted = true;
 
       requestNativeFullscreen();
+      startRadio(); // moet direct bij de klik/toets gebeuren, anders blokkeert de browser het geluid
 
       if (initPromise) {
         await initPromise;
@@ -945,6 +1137,7 @@
 
       if (webcamItems.length === 0) {
         isStarted = false;
+        stopRadio();
         alert("Kan niet starten: geen geldige URL's geladen uit 'webcams.list'. Controleer je GitHub repository.");
         return;
       }
@@ -966,6 +1159,7 @@
       scheduleNudges();
       scheduleTick();
       startBackgroundSync();
+      showNav(false); // knoppen even laten zien zodat je weet dat ze er zijn
       window.focus();
     }
 
