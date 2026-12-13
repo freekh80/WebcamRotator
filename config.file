@@ -7,4 +7,4 @@ label_seconds=always
 radio=on            # radio uit
 radio_volume=60      # 0 t/m 100
 #radio_url=https://...  # een andere zender (moet https zijn)
-radio_url=radio_url=https://icecast.omroep.nl/radio2-bb-mp3
+#radio_url=radio_url=https://icecast.omroep.nl/radio2-bb-mp3
