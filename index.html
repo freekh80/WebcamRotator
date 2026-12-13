@@ -259,7 +259,7 @@
   <div id="click-catcher"></div>
   <div id="pause-badge">⏸ Gepauzeerd – klik om verder te gaan</div>
   <button id="btn-prev" class="nav-btn" type="button" tabindex="-1">← Vorige</button>
-  <button id="btn-radio" class="nav-btn" type="button" tabindex="-1">♪ Radio: aan</button>
+  <button id="btn-radio" class="nav-btn" type="button" tabindex="-1">♪ Radio: uit</button>
   <button id="btn-next" class="nav-btn" type="button" tabindex="-1">Volgende →</button>
   <div id="webcam-label"></div>
   <div id="update-toast"></div>
@@ -274,7 +274,7 @@
     let nudgeEnabled = true;          // nudge = on/off (geeft de webcam-iframe een duwtje, zie nudgeLayer)
     let focusFrameEnabled = true;     // focus_frame = on/off (geeft de actieve webcam-iframe de toetsenbordfocus)
     let clickPauseEnabled = true;     // click_pause = on/off (één klik pauzeert, nog een klik hervat)
-    let radioEnabled = true;          // radio = on/off (internetradio op de achtergrond)
+    let radioEnabled = true;          // radio = on/off (on = radioknop beschikbaar, off = knop weg)
     let radioUrl = 'https://playerservices.streamtheworld.com/api/livestream-redirect/KINK.mp3'; // radio_url
     let radioVolume = 60;             // radio_volume = 0 t/m 100
 
@@ -608,10 +608,11 @@
     });
 
     // ---------- Radio op de achtergrond (standaard Kink) ----------
-    // Autoplay mag alleen na een klik/toets: startRadio() wordt daarom direct vanuit startApp() aangeroepen.
+    // De radio staat standaard uit en start pas als je op de knop klikt (een klik is nodig: de browser blokkeert
+    // geluid dat zonder klik begint).
     let radioAudio = null;
     let radioLoadedUrl = '';
-    let radioMuted = false;       // uitgezet met de knop (blijft zo tot je weer op de knop drukt)
+    let radioMuted = true;        // standaard UIT: de radio start pas als je op de knop klikt
     let radioWatchdog = null;
     let radioRetryTimer = null;
 
@@ -1117,7 +1118,7 @@
         if (webcamItems.length === 0) {
           infoText.innerHTML = "<span style='color:#ff4d4d;'>Geen webcam URL's gevonden!</span><br><small style='color:#aaa;'>Controleer 'webcams.list' in je GitHub repo.</small>";
         } else {
-          infoText.textContent = `Rotatietijd: ${intervalInSeconds}s | Webcams: ${webcamItems.length} (random) | Voorladen: ${preloadSeconds > 0 ? preloadSeconds + 's' : 'uit'} | Radio: ${radioEnabled ? 'aan' : 'uit'}`;
+          infoText.textContent = `Rotatietijd: ${intervalInSeconds}s | Webcams: ${webcamItems.length} (random) | Voorladen: ${preloadSeconds > 0 ? preloadSeconds + 's' : 'uit'} | Radio: ${radioEnabled ? 'via knop' : 'uit'}`;
         }
       } catch (err) {
         infoText.innerHTML = `<span style='color:#ff4d4d;'>Fout bij laden: ${err.message}</span>`;
@@ -1129,7 +1130,6 @@
       isStarted = true;
 
       requestNativeFullscreen();
-      startRadio(); // moet direct bij de klik/toets gebeuren, anders blokkeert de browser het geluid
 
       if (initPromise) {
         await initPromise;
